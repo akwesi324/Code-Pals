@@ -1,0 +1,86 @@
+/**
+ * useLanguages – Hooks for fetching active languages, units, lessons, and questions.
+ * Used by the Learn page and other components to display available content.
+ */
+import { useQuery } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+
+
+
+export function useLanguages() {
+  return useQuery({
+    queryKey"languages"],
+    queryFn() => {
+      const { data, error } = await supabase
+        .from("languages")
+        .select("*")
+        .eq("is_active", true)
+        .order("created_at", { ascending});
+
+      if (error) throw error;
+      return data [];
+    },
+  });
+}
+
+export function useUnitsForLanguage(languageId| null) {
+  return useQuery({
+    queryKey"units", languageId],
+    queryFn() => {
+      if (!languageId) return [];
+      
+      const { data, error } = await supabase
+        .from("units")
+        .select("*")
+        .eq("language_id", languageId)
+        .eq("is_active", true)
+        .order("order_index", { ascending});
+
+      if (error) throw error;
+      return data;
+    },
+    enabled!languageId,
+  });
+}
+
+export function useLessonsForUnit(unitId| null) {
+  return useQuery({
+    queryKey"lessons", unitId],
+    queryFn() => {
+      if (!unitId) return [];
+      
+      const { data, error } = await supabase
+        .from("lessons")
+        .select("*")
+        .eq("unit_id", unitId)
+        .eq("is_active", true)
+        .order("order_index", { ascending});
+
+      if (error) throw error;
+      return data;
+    },
+    enabled!unitId,
+  });
+}
+
+export function useQuestionsForLesson(lessonId| null) {
+  return useQuery({
+    queryKey"questions", lessonId],
+    queryFn() => {
+      if (!lessonId) return [];
+      
+      const { data, error } = await supabase
+        .from("questions")
+        .select("*")
+        .eq("lesson_id", lessonId)
+        .order("order_index", { ascending});
+
+      if (error) throw error;
+      return data;
+    },
+    enabled!lessonId,
+  });
+}
+
+
+

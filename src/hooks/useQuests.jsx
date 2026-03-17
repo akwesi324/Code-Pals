@@ -1,0 +1,290 @@
+/**
+ * useQuests – Hooks for managing daily and weekly quest progress.
+ * Handles quest initialization, progress tracking, and reward claiming.
+ * 
+ * Quest types include - complete_lessonslesson completions
+ * - earn_xpXP earned
+ * - correct_answerscorrect answers in lessons
+ * - maintain_streakstreak maintenance (synced from profile)
+ */
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/contexts/AuthContext";
+
+/** Returns today's date  string (YYYY-MM-DD) */
+function isoDate(d {
+  return d.toISOString().split("T")[0];
+}
+
+/**
+ * Returns the ISO date of the most recent Sunday (week start).
+ * Used  quest_date for weekly quests.
+ */
+export function getWeekStartSundayISO(now = new Date()) {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  const day = d.getDay(); // 0 = Sunday
+  d.setDate(d.getDate() - day);
+  return isoDate(d);
+}
+
+
+
+
+
+/** Fetches all available quests (both daily and weekly) */
+export function useQuests() {
+  return useQuery({
+    queryKey"quests"],
+    queryFn() => {
+      const { data, error } = await supabase
+        .from("daily_quests")
+        .select("*")
+        .order("is_weekly", { ascending});
+      
+      if (error) throw error;
+      return data [];
+    },
+  });
+}
+
+/** Fetches user's quest progress for today (daily) and this week (weekly) */
+export function useQuestProgress() {
+  const { user } = useAuth();
+
+  return useQuery({
+    queryKey"quest-progress", user?.id],
+    queryFn() => {
+      if (!user) return [];
+      
+      const today = isoDate(new Date());
+      const weekStart = getWeekStartSundayISO();
+      
+      const { data, error } = await supabase
+        .from("user_quest_progress")
+        .select(`*, quest*)`)
+        .eq("user_id", user.id)
+        .in("quest_date", [today, weekStart]);
+      
+      if (error) throw error;
+      return data as (QuestProgress & { quest})[];
+    },
+    enabled!user,
+  });
+}
+
+/**
+ * Initializes quest progress entries for new quests.
+ * Also syncs streak-based quests with the user's current streak count.
+ */
+export function useInitializeQuestProgress() {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn(quests]) => {
+      if (!user) throw new Error("Not authenticated");
+      
+      const today = isoDate(new Date());
+      const weekStart = getWeekStartSundayISO();
+      
+      // Check existing progress
+      const { data} = await supabase
+        .from("user_quest_progress")
+        .select("quest_id, id, current_value, quest_date")
+        .eq("user_id", user.id)
+        .in("quest_date", [today, weekStart]);
+      
+      const existingQuestIds = new Set(existing?.map((p) => p.quest_id) || []);
+      
+      // Fetch user profile data to sync streak-based quests and determine dynamic XP target.
+      const { data} = await supabase
+        .from("profiles")
+        .select("streak_count, daily_goal_minutes")
+        .eq("user_id", user.id)
+        .single();
+
+      // Create progress entries for quests that don't have one yet
+      const newEntries = quests
+        .filter((q) => !existingQuestIds.has(q.id))
+        .map((quest) => {
+          // If this is the daily earn_xp quest, use the user's set daily goal, fallback to the default global target.
+          const dynamicTarget = (quest.quest_type === "earn_xp" && !quest.is_weekly) 
+            ? (profile?.daily_goal_minutes || quest.target_value) 
+            target_value;
+
+          return {
+            user_idid,
+            quest_idid,
+            current_value,
+            completed,
+            claimed,
+            quest_dateis_weekly ? weekStart ,
+            target_value,
+          };
+        });
+      
+      if (newEntries.length > 0) {
+        const { error } = await supabase
+          .from("user_quest_progress")
+          .insert(newEntries);
+        if (error) throw error;
+      }
+
+      if (profile) {
+        const streakQuests = quests.filter(q => q.quest_type === "maintain_streak");
+        for (const quest of streakQuests) {
+          const questDate = quest.is_weekly ? weekStart 
+          const existingProgress = existing?.find(
+            p => p.quest_id === quest.id && p.quest_date === questDate
+          );
+          
+          if (existingProgress) {
+            // Update streak quest progress to match actual streak
+            const newValue = Math.min(profile.streak_count, quest.target_value);
+            if (newValue !== existingProgress.current_value) {
+              await supabase
+                .from("user_quest_progress")
+                .update({
+                  current_value,
+                  completed>= quest.target_value,
+                  completed_at>= quest.target_value ? new Date().toISOString() ,
+                })
+                .eq("id", existingProgress.id);
+            }
+          }
+        }
+      }
+      
+      return true;
+    },
+    onSuccess) => {
+      queryClient.invalidateQueries({ queryKey"quest-progress"] });
+    },
+  });
+}
+
+/**
+ * Updates quest progress when a user performs an action (e.g., completes a lesson, earns XP).
+ * Creates progress rows if they don't exist yet.
+ */
+export function useUpdateQuestProgress() {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn({
+      questType, incrementBy,
+    }{
+      questType
+      incrementBy
+    }) => {
+      if (!user) throw new Error("Not authenticated");
+      
+      const today = isoDate(new Date());
+      const weekStart = getWeekStartSundayISO();
+      
+      // Find all quests of this type (both daily and weekly)
+      const { data} = await supabase
+        .from("daily_quests")
+        .select("id, target_value, is_weekly, quest_type")
+        .eq("quest_type", questType);
+      
+      if (!quests || quests.length === 0) return;
+      
+      const { data} = await supabase
+        .from("profiles")
+        .select("daily_goal_minutes")
+        .eq("user_id", user.id)
+        .single();
+
+      for (const quest of quests) {
+        const questDate = quest.is_weekly ? weekStart 
+        const { data} = await supabase
+          .from("user_quest_progress")
+          .select("*")
+          .eq("user_id", user.id)
+          .eq("quest_id", quest.id)
+          .eq("quest_date", questDate)
+          .maybeSingle();
+
+        // Calculate dynamic ceiling
+        const targetValue = (quest.quest_type === "earn_xp" && !quest.is_weekly) 
+          ? (profile?.daily_goal_minutes || quest.target_value) target_value;
+
+        const currentValue = progress?.current_value ?? 0;
+        const newValue = Math.min(currentValue + incrementBy, targetValue);
+        const isCompleted = newValue >= targetValue;
+
+        if (progress && !progress.claimed) {
+          await supabase
+            .from("user_quest_progress")
+            .update({
+              current_value,
+              completed,
+              completed_at&& !progress.completed ? new Date().toISOString() completed_at,
+            })
+            .eq("id", progress.id);
+        } else if (!progress) {
+          await supabase.from("user_quest_progress").insert({
+            user_idid,
+            quest_idid,
+            quest_date,
+            current_value,
+            completed,
+            completed_at? new Date().toISOString() ,
+            claimed,
+            target_value,
+          });
+        }
+      }
+    },
+    onSuccess) => {
+      queryClient.invalidateQueries({ queryKey"quest-progress"] });
+    },
+  });
+}
+
+/** Claims a quest reward, adding gems to the user's profile */
+export function useClaimQuestReward() {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn({ progressId, gemReward }{ progressId gemReward}) => {
+      if (!user) throw new Error("Not authenticated");
+      
+      // Mark quest 
+      const { error} = await supabase
+        .from("user_quest_progress")
+        .update({ claimed, claimed_atDate().toISOString() })
+        .eq("id", progressId)
+        .eq("user_id", user.id);
+      
+      if (updateError) throw updateError;
+      
+      // Add gems to user's profile
+      const { data} = await supabase
+        .from("profiles")
+        .select("gems")
+        .eq("user_id", user.id)
+        .single();
+      
+      const { error} = await supabase
+        .from("profiles")
+        .update({ gemsprofile?.gems || 0) + gemReward })
+        .eq("user_id", user.id);
+      
+      if (gemsError) throw gemsError;
+      
+      return { gemReward };
+    },
+    onSuccess) => {
+      queryClient.invalidateQueries({ queryKey"quest-progress"] });
+      queryClient.invalidateQueries({ queryKey"profile"] });
+    },
+  });
+}
+
+
+
